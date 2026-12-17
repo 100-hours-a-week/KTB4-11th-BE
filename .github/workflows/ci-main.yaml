@@ -8,15 +8,14 @@ on:
       - "**/*.md"
       - "docs/**"
 
-
 concurrency:
   group: be-main-ci-${{ github.ref }}
   cancel-in-progress: true
 
 env:
-  ECR_REGION: us-east-1
-  ECR_REGISTRY: public.ecr.aws/g8x9p1p0
-  ECR_REPOSITORY: stockspoon-v1-backend
+  ECR_REGION: ${{ vars.ECR_REGION }}
+  ECR_REGISTRY: ${{ vars.ECR_REGISTRY }}
+  ECR_REPOSITORY: ${{ vars.ECR_REPOSITORY }}
 
 jobs:
   build:
@@ -27,33 +26,45 @@ jobs:
       id-token: write
 
     steps:
-      # 1. CI Runner에 Repo의 코드를 가져온다
+      - name: Validate Public ECR settings
+        shell: bash
+        run: |
+          set -euo pipefail
+          if [[ "$ECR_REGION" != "us-east-1" ]]; then
+            echo "::error::Set the ECR_REGION Actions variable to us-east-1 for Public ECR."
+            exit 1
+          fi
+          if [[ "$ECR_REGISTRY" != public.ecr.aws/* || "$ECR_REGISTRY" == */ ]]; then
+            echo "::error::Set ECR_REGISTRY to public.ecr.aws/<registry-alias> without a trailing slash."
+            exit 1
+          fi
+          if [[ -z "$ECR_REPOSITORY" ]]; then
+            echo "::error::Set the ECR_REPOSITORY Actions variable."
+            exit 1
+          fi
+
       - name: Checkout
         uses: actions/checkout@v7
 
-      # 2. Java 실행 환경을 구성한다
       - name: Setup Java
         uses: actions/setup-java@v4
         with:
           distribution: "temurin"
           java-version: "21"
 
-      # 3. Gradle 실행 환경을 구성하고 Cache를 사용한다
       - name: Setup Gradle
         uses: gradle/actions/setup-gradle@v6
 
-      # 4. 컴파일된 Bytecode를 SpotBugs로 정적 분석한다
       - name: SpotBugs
         run: ./gradlew spotbugsMain --build-cache
 
-      # 5. Compile, Test, Package를 수행한다
       - name: Build
         run: ./gradlew build --build-cache
 
       - name: Set up Docker Buildx
         uses: docker/setup-buildx-action@v4
 
-      - name: Configure AWS credentials
+      - name: Configure AWS credentials with GitHub OIDC
         uses: aws-actions/configure-aws-credentials@v4
         with:
           role-to-assume: ${{ secrets.AWS_ROLE_ARN }}
@@ -64,17 +75,18 @@ jobs:
         with:
           registry-type: public
 
-      - name: Build and push Docker image
+      - name: Build and push Backend image
         uses: docker/build-push-action@v7
         with:
           context: .
           push: true
           platforms: linux/amd64
-          tags: ${{ env.ECR_REGISTRY }}/${{ env.ECR_REPOSITORY }}:${{ github.sha }}
+          tags: |
+            ${{ env.ECR_REGISTRY }}/${{ env.ECR_REPOSITORY }}:${{ github.sha }}
+            ${{ env.ECR_REGISTRY }}/${{ env.ECR_REPOSITORY }}:latest
           cache-from: type=gha,scope=backend-v1
           cache-to: type=gha,scope=backend-v1,mode=max
 
-      # SpotBugs 검사 실패 시 Report를 남긴다
       - name: Upload SpotBugs report
         if: failure()
         uses: actions/upload-artifact@v4
